@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- lang="ar" is required for correct RTL inference in some browser engines
+     and for accessibility tools (screen readers, search engines). -->
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>منصة قوالب الحلقات</title>
+    <!-- Preconnect to Google Fonts infrastructure -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <!--
+      font-display=swap:  text is visible immediately with a fallback font,
+                          replaced by the custom font as soon as it loads.
+      Weights 400+700 cover the two variants ensureFontsLoaded() requests.
+      All three families are fetched in a single HTTP/2 request for efficiency.
+    -->
+    <link
+      href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400;1,700&family=Cairo:wght@300;400;500;600;700;800;900&family=Reem+Kufi:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    >
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

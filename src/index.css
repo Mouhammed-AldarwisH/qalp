@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Cairo", ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+  direction: rtl;
+  font-family: var(--font-sans);
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+/* iOS Safari zooming fix for inputs */
+@supports (-webkit-touch-callout: none) {
+  @media screen and (max-width: 768px) {
+    input[type="text"], input[type="number"], select, textarea {
+      font-size: 16px !important;
+    }
+  }
+}

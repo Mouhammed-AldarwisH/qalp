@@ -1,0 +1,136 @@
+import { QalebTemplate, TemplateField } from '../types';
+import { saveAs } from 'file-saver';
+
+const MAX_FILE_SIZE = 30 * 1024 * 1024; // 30 MB max file size limit to prevent memory exhaustion
+
+// Sanitize string against XSS / HTML injection
+const sanitizeString = (str: any): string => {
+  if (typeof str !== 'string') return '';
+  return str
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '') // Remove control characters
+    .replace(/<[^>]*>?/gm, '') // Strip HTML tags
+    .trim();
+};
+
+// Validate image source protocol to prevent XSS payloads (e.g., javascript: URLs)
+const isValidImageSource = (src: string): boolean => {
+  if (!src || typeof src !== 'string') return false;
+  const lower = src.trim().toLowerCase();
+  return (
+    lower.startsWith('data:image/') ||
+    lower.startsWith('blob:') ||
+    lower.startsWith('http://') ||
+    lower.startsWith('https://')
+  );
+};
+
+export const exportQaleb = (template: QalebTemplate, filename: string) => {
+  const safeFilename = sanitizeString(filename).replace(/[\\/:*?"<>|]/g, '_') || 'template';
+  const jsonStr = JSON.stringify(template);
+  
+  const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+  // FileSaver natively handles blob downloads without object URL leaks
+  saveAs(blob, `${safeFilename}.qaleb`);
+};
+
+export const importQaleb = (file: File): Promise<QalebTemplate> => {
+  return new Promise((resolve, reject) => {
+    // Validate file extension
+    if (!file.name.toLowerCase().endsWith('.qaleb')) {
+      return reject(new Error('تنسيق الملف غير مدعوم. يرجى اختيار ملف ينتهي بـ (.qaleb).'));
+    }
+
+    // Reject clearly binary/executable MIME types — valid .qaleb files are JSON-based.
+    // Browsers may report 'application/json', 'text/plain', or '' for unknown extensions,
+    // so we only block known-invalid prefixes rather than allowlisting.
+    const mimeType = file.type.toLowerCase();
+    const REJECTED_MIME_PREFIXES = ['image/', 'video/', 'audio/', 'application/pdf', 'application/zip', 'application/octet-stream', 'application/x-'];
+    if (REJECTED_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))) {
+      return reject(new Error('محتوى الملف لا يتوافق مع تنسيق القالب المتوقع (يجب أن يكون ملف نصياً).'));
+    }
+
+    // File size limit check to avoid browser freezing or OOM
+    if (file.size > MAX_FILE_SIZE) {
+      return reject(new Error('حجم الملف كبير جداً (يتجاوز 30 ميجابايت). يرجى تقليل حجم الصورة داخل القالب.'));
+    }
+
+    const reader = new FileReader();
+    
+    const cleanup = () => {
+      reader.onload = null;
+      reader.onerror = null;
+    };
+
+    reader.onload = (e) => {
+      try {
+        const rawText = e.target?.result as string;
+        cleanup();
+
+        if (!rawText || !rawText.trim()) {
+          return reject(new Error('الملف فارغ أو غير مقروء.'));
+        }
+
+        const json = JSON.parse(rawText);
+
+        // Validate root structure
+        if (!json || typeof json !== 'object') {
+          return reject(new Error('بنية ملف القالب غير صالحة.'));
+        }
+
+        if (!json.version) {
+          return reject(new Error('إصدار ملف القالب مفقود أو غير مدعوم.'));
+        }
+
+        if (!json.baseImage || !isValidImageSource(String(json.baseImage))) {
+          return reject(new Error('الصورة الأساسية في القالب مفقودة أو تحتوي على رابط غير آمن.'));
+        }
+
+        const width = Number(json.width);
+        const height = Number(json.height);
+        if (isNaN(width) || width <= 0 || isNaN(height) || height <= 0) {
+          return reject(new Error('أبعاد الصورة داخل القالب غير صالحة.'));
+        }
+
+        if (!Array.isArray(json.fields)) {
+          return reject(new Error('حقول القالب مفقودة أو ليست مصفوفة صالحة.'));
+        }
+
+        // Sanitize and validate fields array
+        const sanitizedFields: TemplateField[] = json.fields.map((f: any, idx: number) => {
+          const align = ['left', 'center', 'right'].includes(f?.align) ? f.align : 'center';
+          return {
+            id: sanitizeString(f?.id) || `field_${idx}_${Date.now()}`,
+            name: sanitizeString(f?.name) || `حقل ${idx + 1}`,
+            x: isNaN(Number(f?.x)) ? 50 : Math.max(0, Math.min(100, Number(f.x))),
+            y: isNaN(Number(f?.y)) ? 50 : Math.max(0, Math.min(100, Number(f.y))),
+            color: sanitizeString(f?.color) || '#000000',
+            fontSize: isNaN(Number(f?.fontSize)) ? 5 : Math.max(0.1, Math.min(100, Number(f.fontSize))),
+            align: align as 'left' | 'center' | 'right',
+            fontFamily: sanitizeString(f?.fontFamily) || 'Cairo',
+            isDate: Boolean(f?.isDate),
+          };
+        });
+
+        const validatedTemplate: QalebTemplate = {
+          version: String(json.version),
+          baseImage: String(json.baseImage),
+          width,
+          height,
+          fields: sanitizedFields,
+        };
+
+        resolve(validatedTemplate);
+      } catch (error) {
+        cleanup();
+        reject(new Error('الملف تالف أو ليس بتنسيق JSON صالح (صيغة .qaleb غير صحيحة).'));
+      }
+    };
+
+    reader.onerror = () => {
+      cleanup();
+      reject(new Error('حدث خطأ أثناء قراءة الملف من القرص.'));
+    };
+
+    reader.readAsText(file);
+  });
+};
