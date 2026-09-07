@@ -231,8 +231,9 @@ export default function TemplateBuilder({ visible = true }: { visible?: boolean 
     if ('touches' in e) {
       clientX = e.touches[0].clientX;
       clientY = e.touches[0].clientY;
-      // Prevent scrolling when dragging
-      if (e.cancelable) e.preventDefault();
+      // Scroll prevention during drag is handled by `touchAction: 'none'` on the
+      // field element. React registers touchstart as a passive listener, so
+      // preventDefault() here is ignored and only logs a console warning.
     } else {
       clientX = e.clientX;
       clientY = e.clientY;
