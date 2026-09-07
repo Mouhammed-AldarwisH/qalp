@@ -1,7 +1,10 @@
 import { QalebTemplate, TemplateField } from '../types';
 import { saveAs } from 'file-saver';
+import { readDataUrlDimensions, MAX_SOURCE_PIXELS } from './image';
 
 const MAX_FILE_SIZE = 30 * 1024 * 1024; // 30 MB max file size limit to prevent memory exhaustion
+const MAX_FIELDS = 200;                 // A template with thousands of fields freezes the render loop
+const MAX_TEMPLATE_DIMENSION = 20000;   // Sanity cap on declared width/height
 
 // Sanitize string against XSS / HTML injection
 const sanitizeString = (str: any): string => {
@@ -12,16 +15,13 @@ const sanitizeString = (str: any): string => {
     .trim();
 };
 
-// Validate image source protocol to prevent XSS payloads (e.g., javascript: URLs)
+// Only embedded base64 raster images are accepted.
+// The app never produces http(s)/blob sources, and a remote URL in an imported
+// template would (a) ping a third-party server on every open (privacy) and
+// (b) taint the canvas when CORS is missing, breaking export.
 const isValidImageSource = (src: string): boolean => {
   if (!src || typeof src !== 'string') return false;
-  const lower = src.trim().toLowerCase();
-  return (
-    lower.startsWith('data:image/') ||
-    lower.startsWith('blob:') ||
-    lower.startsWith('http://') ||
-    lower.startsWith('https://')
-  );
+  return /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(src.trim());
 };
 
 export const exportQaleb = (template: QalebTemplate, filename: string) => {
@@ -82,17 +82,33 @@ export const importQaleb = (file: File): Promise<QalebTemplate> => {
         }
 
         if (!json.baseImage || !isValidImageSource(String(json.baseImage))) {
-          return reject(new Error('الصورة الأساسية في القالب مفقودة أو تحتوي على رابط غير آمن.'));
+          return reject(new Error('الصورة الأساسية في القالب مفقودة أو ليست صورة مضمّنة (PNG/JPEG/WebP).'));
+        }
+
+        // Check the real pixel dimensions from the image header before the browser decodes it.
+        // The declared width/height fields are only a claim; the header is the truth.
+        const imgDims = readDataUrlDimensions(String(json.baseImage));
+        if (!imgDims || imgDims.width <= 0 || imgDims.height <= 0) {
+          return reject(new Error('الصورة الأساسية في القالب تالفة أو بصيغة غير مدعومة.'));
+        }
+        if (imgDims.width * imgDims.height > MAX_SOURCE_PIXELS) {
+          return reject(new Error(`أبعاد الصورة داخل القالب كبيرة جداً (${imgDims.width}×${imgDims.height}) ولا يمكن معالجتها على الهواتف.`));
         }
 
         const width = Number(json.width);
         const height = Number(json.height);
-        if (isNaN(width) || width <= 0 || isNaN(height) || height <= 0) {
+        if (
+          !Number.isFinite(width) || width <= 0 || width > MAX_TEMPLATE_DIMENSION ||
+          !Number.isFinite(height) || height <= 0 || height > MAX_TEMPLATE_DIMENSION
+        ) {
           return reject(new Error('أبعاد الصورة داخل القالب غير صالحة.'));
         }
 
         if (!Array.isArray(json.fields)) {
           return reject(new Error('حقول القالب مفقودة أو ليست مصفوفة صالحة.'));
+        }
+        if (json.fields.length > MAX_FIELDS) {
+          return reject(new Error(`عدد الحقول في القالب (${json.fields.length}) يتجاوز الحد المسموح (${MAX_FIELDS}).`));
         }
 
         // Sanitize and validate fields array

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { QalebTemplate, TemplateField } from '../types';
-import { compressImage } from '../utils/image';
+import { compressImage, validateImageFile } from '../utils/image';
 import { exportQaleb } from '../utils/qaleb';
 import { Upload, Plus, Save, Move, Trash2, ChevronDown, ChevronUp, Settings } from 'lucide-react';
 import { getStoredItemDB, saveStoredItemDB, saveStoredItemDBDebounced, removeStoredItemDB } from '../utils/storage';
@@ -103,49 +103,26 @@ export default function TemplateBuilder({ visible = true }: { visible?: boolean 
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // BUG-5 guard: Reject oversized files BEFORE allocating any GPU or RAM resources.
-    // A raw PNG photo at 20 MB produces a GPU texture of ~80 MB when decoded,
-    // which immediately crashes the tab on 2 GB Android devices.
-    const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
-    if (file.size > MAX_UPLOAD_BYTES) {
-      alert(`حجم الصورة كبير جداً (${(file.size / 1024 / 1024).toFixed(1)} ميجابايت). الحد الأقصى المسموح به 10 ميجابايت لضمان عمل التطبيق على جميع الهواتف.`);
-      if (e.target) e.target.value = '';
-      return;
-    }
-
     setIsProcessing(true);
     try {
+      // Validate size, MIME type and header dimensions BEFORE any decode.
+      // Byte size alone is not enough: an 8 MB JPEG can decode to 100+ megapixels
+      // and crash the tab on 2 GB phones before canvas is even touched.
+      const validationError = await validateImageFile(file);
+      if (validationError) {
+        alert(validationError);
+        return;
+      }
+
+      // No raw fallback on failure: if compression fails, the device cannot handle
+      // this image, and storing it uncompressed would fill storage and crash later.
       const result = await compressImage(file);
       setBaseImage(result.dataUrl);
       setImageSize({ width: Math.max(1, result.width), height: Math.max(1, result.height) });
     } catch (err) {
-      console.warn('Compression failed, trying direct load fallback...', err);
-      try {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const dataUrl = e.target?.result as string;
-          const img = new Image();
-          img.onload = () => {
-            setBaseImage(dataUrl);
-            setImageSize({ width: Math.max(1, img.width), height: Math.max(1, img.height) });
-            img.onload = null;
-            img.onerror = null;
-          };
-          img.onerror = () => {
-            alert('تعذر تحميل الصورة. يرجى التأكد من أن الملف هو صورة صالحة.');
-            img.onload = null;
-            img.onerror = null;
-          };
-          img.src = dataUrl;
-        };
-        reader.onerror = () => {
-          alert('حدث خطأ أثناء قراءة الملف.');
-        };
-        reader.readAsDataURL(file);
-      } catch (fallbackErr) {
-        console.error('Fallback failed too:', fallbackErr);
-        alert('حدث خطأ أثناء تحميل الصورة');
-      }
+      console.error('Image processing failed:', err);
+      const msg = err instanceof Error && err.message ? err.message : 'تعذر معالجة الصورة.';
+      alert(`${msg}\nجرّب صورة أصغر حجماً أو بصيغة JPEG.`);
     } finally {
       setIsProcessing(false);
       if (e.target) e.target.value = '';
@@ -360,7 +337,7 @@ export default function TemplateBuilder({ visible = true }: { visible?: boolean 
             <label className="flex flex-col items-center justify-center h-32 border-2 border-dashed border-emerald-200 rounded-xl cursor-pointer hover:bg-emerald-50 transition-colors">
               <Upload className="w-8 h-8 text-emerald-500 mb-2" />
               <span className="text-sm font-semibold text-emerald-700">رفع صورة القالب الأساسية</span>
-              <input type="file" className="hidden" accept="image/*,.png,.jpg,.jpeg,.webp" onChange={handleImageUpload} />
+              <input type="file" className="hidden" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" onChange={handleImageUpload} />
             </label>
           )
         )}

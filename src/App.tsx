@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import CreatorMode from './components/CreatorMode';
 import FillerMode from './components/FillerMode';
 import { Palette, PenTool, Settings, Trash2, X, ShieldAlert } from 'lucide-react';
-import { clearAllStoredData, updateRetentionPeriod, runStorageGarbageCollector } from './utils/storage';
+import { clearAllStoredData, updateRetentionPeriod, runStorageGarbageCollector, subscribeStorageWarnings } from './utils/storage';
 
 export default function App() {
   const [mode, setMode] = useState<'filler' | 'creator'>('filler');
@@ -16,6 +16,14 @@ export default function App() {
   useEffect(() => {
     runStorageGarbageCollector().catch((err) => {
       console.warn('Background garbage collection notice:', err);
+    });
+  }, []);
+
+  // Surface storage-layer warnings (quota full / forced recompression) so the user
+  // can export their work before anything is lost. Each type fires once per session.
+  useEffect(() => {
+    return subscribeStorageWarnings((w) => {
+      alert(w.message);
     });
   }, []);
 

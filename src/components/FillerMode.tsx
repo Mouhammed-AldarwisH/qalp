@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect } from 'react';
 import { QalebTemplate, TemplateField } from '../types';
 import { importQaleb } from '../utils/qaleb';
 import { Upload, Download, FileSpreadsheet, Share2, Plus, ChevronRight, ChevronLeft } from 'lucide-react';
-import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
 import { loadImage } from '../utils/image';
 import { getStoredItemDB, saveStoredItemDB, saveStoredItemDBDebounced, removeStoredItemDB } from '../utils/storage';
@@ -557,8 +556,15 @@ export default function FillerMode({ visible = true }: { visible?: boolean }) {
 
           if (blob) {
             const buffer = await blob.arrayBuffer();
-            const safeName =
-              studentName.replace(/[\\/:*?"<>|]/g, '_').trim() || `student_${startIndex + i + 1}`;
+            // Sequence prefix guarantees uniqueness (two students with the same name
+            // would otherwise silently overwrite each other inside the ZIP) and keeps
+            // the ZIP ordered like the source list. Length is capped for Windows extractors.
+            const seq = String(startIndex + i + 1).padStart(3, '0');
+            const cleanName = String(studentName)
+              .replace(/[\\/:*?"<>|\u0000-\u001F]/g, '_')
+              .trim()
+              .slice(0, 80);
+            const safeName = `${seq}_${cleanName || 'student'}`;
 
             worker.postMessage(
               { type: 'ADD_FILE', file: { name: `${safeName}.jpg`, buffer } },
@@ -628,79 +634,6 @@ export default function FillerMode({ visible = true }: { visible?: boolean }) {
     }
   };
 
-  // Batch Import via Excel
-  const handleBatchExport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !template || !canvasRef.current) return;
-
-    const fileName = file.name.toLowerCase();
-    const isXlsx = fileName.endsWith('.xlsx');
-    const isCsv = fileName.endsWith('.csv');
-
-    if (!isXlsx && !isCsv) {
-      alert('عذراً، نوع الملف غير مدعوم! يرجى رفع ملف بصيغة (.xlsx) أو (.csv) فقط.');
-      if (e.target) e.target.value = '';
-      return;
-    }
-
-    setIsGeneratingBatch(true);
-    setBatchStatusText('جاري قراءة ملف الطلاب...');
-    try {
-      const data = await file.arrayBuffer();
-      const workbook = XLSX.read(data);
-      const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-      const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
-
-      if (rows.length < 2) throw new Error('الملف فارغ أو لا يحتوي على صفوف بيانات');
-
-      const headers = rows[0].map((h) => sanitizeText(h));
-      const dataRows = rows.slice(1);
-
-      setBatchTotal(dataRows.length);
-      setBatchProgress(0);
-
-      const loadedRecords: Record<string, string>[] = [];
-
-      for (let i = 0; i < dataRows.length; i++) {
-        const row = dataRows[i];
-        if (!row || row.length === 0) continue;
-
-        const currentValues = { ...records[activeIndex] };
-
-        template.fields.forEach((field) => {
-          const colIndex = headers.findIndex((h) => h && h.trim() === field.name.trim());
-          if (colIndex !== -1 && row[colIndex] !== undefined && row[colIndex] !== null) {
-            currentValues[field.id] = sanitizeText(row[colIndex]);
-          }
-        });
-
-        loadedRecords.push(currentValues);
-        setBatchProgress(i + 1);
-        setBatchStatusText(`جاري استيراد وتطهير بيانات السطر رقم ${i + 1}...`);
-        // Yield to UI every 50 rows instead of a fixed 5ms delay per row.
-        // This eliminates 5s of artificial wait on 1000-row imports.
-        if (i % 50 === 0) {
-          await new Promise<void>((r) => setTimeout(r, 0));
-        }
-      }
-
-      if (loadedRecords.length > 0) {
-        setRecords(loadedRecords);
-        setActiveIndex(0);
-        setIsMultiMode(true);
-        alert(`تم استيراد وتعقيم بيانات ${loadedRecords.length} طالب بنجاح!`);
-      }
-    } catch (err) {
-      console.error(err);
-      alert('حدث خطأ أثناء معالجة ملف الإكسل. يرجى التأكد من أن أسماء عناوين الأعمدة تطابق أسماء الحقول.');
-    } finally {
-      setIsGeneratingBatch(false);
-      setBatchProgress(0);
-      setBatchTotal(0);
-      setBatchStatusText('');
-      if (e.target) e.target.value = '';
-    }
-  };
 
   return (
     <div className="flex flex-col lg:flex-row h-full overflow-hidden w-full bg-slate-200">

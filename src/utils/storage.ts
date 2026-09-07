@@ -110,55 +110,29 @@ const isExpired = (age: number, maxAge: number): boolean => {
   return age >= maxAge;
 };
 
-// Emergency LRU Eviction: Remove oldest items when database quota is exceeded.
-// Uses a SINGLE readwrite transaction — collect all keys via cursor, then bulk-delete.
-const evictOldestDBItems = (db: IDBDatabase, itemsToEvictCount = 2): Promise<void> => {
-  return new Promise<void>((resolve) => {
-    try {
-      const transaction = db.transaction(STORE_NAME, 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
-      const items: { key: IDBValidKey; timestamp: number }[] = [];
+// ─── User-facing storage warnings ─────────────────────────────────────────────
+// The storage layer must never silently drop or degrade the user's work.
+// Components subscribe once (App.tsx) and surface these messages in the UI.
+export type StorageWarning =
+  | { type: 'RECOMPRESSED'; message: string }
+  | { type: 'STORAGE_FULL'; message: string };
 
-      const cursorRequest = store.openCursor();
-
-      cursorRequest.onsuccess = (event: any) => {
-        const cursor: IDBCursorWithValue | null = event.target.result;
-        if (cursor) {
-          const val = cursor.value;
-          const ts =
-            typeof val?.timestamp === 'number' && !isNaN(val.timestamp)
-              ? val.timestamp
-              : 0;
-          items.push({ key: cursor.key, timestamp: ts });
-          cursor.continue();
-        } else {
-          // All records collected — now delete the oldest N inside the same transaction
-          items.sort((a, b) => a.timestamp - b.timestamp);
-          const toDelete = items.slice(0, itemsToEvictCount);
-          for (const item of toDelete) {
-            const delReq = store.delete(item.key);
-            delReq.onerror = () =>
-              console.warn(`[Storage] LRU eviction delete failed for key: ${String(item.key)}`);
-            console.log(`[Storage] Emergency LRU evicted key: ${String(item.key)}`);
-          }
-          // transaction.oncomplete fires after all deletes are flushed to disk
-        }
-      };
-
-      cursorRequest.onerror = () => resolve();
-      transaction.oncomplete = () => resolve();
-      transaction.onerror  = () => {
-        console.warn('[Storage] LRU eviction transaction error:', transaction.error);
-        resolve();
-      };
-    } catch (e) {
-      console.warn('[Storage] Emergency LRU Eviction error:', e);
-      resolve();
-    }
-  });
+const _warningListeners = new Set<(w: StorageWarning) => void>();
+export const subscribeStorageWarnings = (cb: (w: StorageWarning) => void): (() => void) => {
+  _warningListeners.add(cb);
+  return () => { _warningListeners.delete(cb); };
+};
+const _emitWarning = (w: StorageWarning) => {
+  _warningListeners.forEach((cb) => { try { cb(w); } catch (e) {} });
+};
+// Emit each warning type at most once per session to avoid nagging on every debounced save.
+const _warnedOnce = new Set<StorageWarning['type']>();
+const _warnOnce = (w: StorageWarning) => {
+  if (_warnedOnce.has(w.type)) return;
+  _warnedOnce.add(w.type);
+  _emitWarning(w);
 };
 
-// Background Garbage Collector (Münaththef) for IndexedDB with robust error handling
 export const runStorageGarbageCollector = async (): Promise<void> => {
   let isFirstLoadInSession = true;
   try {
@@ -449,22 +423,33 @@ export const saveStoredItemDB = async (key: string, data: any): Promise<void> =>
       await putData(stateToSave);
     } catch (err: any) {
       if (isQuotaExceededError(err)) {
-        console.warn('[Storage] QuotaExceededError detected! Triggering Emergency Eviction & Higher Compression...');
+        console.warn('[Storage] QuotaExceededError detected! Running GC + higher compression...');
 
-        // 1. Run Emergency LRU Eviction to free space from older items
-        await evictOldestDBItems(db, 2);
-
-        // 2. Run inline GC on the SAME db connection (avoids transaction conflicts)
+        // 1. Free space by removing EXPIRED items only (per the user's retention setting).
+        //    We deliberately do NOT evict the oldest live states: the store holds only
+        //    creator/filler/draft, so "oldest" is the user's other unsaved work.
         await inlineGarbageCollect(db);
 
-        // 3. Aggressively compress images further (800px max, quality 0.6)
+        // 2. Compress images further (800px max, quality 0.6) and tell the user once.
         //    Re-compress only the original `optimizedData`, not `stateToSave`
         //    which already has a timestamp field embedded.
         const recompressed = await optimizeDataForStorage(optimizedData, 800, 0.6);
         stateToSave = { timestamp: Date.now(), ...recompressed };
+        _warnOnce({
+          type: 'RECOMPRESSED',
+          message: 'مساحة التخزين في المتصفح شبه ممتلئة، فتم تقليل جودة صورة القالب المحفوظة تلقائياً. للاحتفاظ بالجودة الكاملة صدّر القالب كملف (.qaleb) واحتفظ به.',
+        });
 
-        // Retry put operation
-        await putData(stateToSave);
+        // 3. Retry once; if it still fails, surface it instead of failing silently.
+        try {
+          await putData(stateToSave);
+        } catch (retryErr) {
+          _warnOnce({
+            type: 'STORAGE_FULL',
+            message: 'مساحة التخزين في المتصفح ممتلئة ولم يُحفظ آخر تعديل. صدّر القالب كملف (.qaleb) الآن حتى لا تفقد عملك، ثم احذف القوالب القديمة.',
+          });
+          throw retryErr;
+        }
       } else {
         throw err;
       }
@@ -509,6 +494,10 @@ export const saveStoredItemDB = async (key: string, data: any): Promise<void> =>
         } catch (retryErr) {
           console.warn('[Storage] Retry failed after eviction, data kept in memory only.', retryErr);
         }
+        _warnOnce({
+          type: 'STORAGE_FULL',
+          message: 'مساحة التخزين في المتصفح ممتلئة ولم يُحفظ آخر تعديل. صدّر القالب كملف (.qaleb) الآن حتى لا تفقد عملك.',
+        });
       }
     }
   }
